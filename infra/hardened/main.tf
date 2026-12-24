@@ -4,7 +4,7 @@ module "platform" {
 
   web_can_assume_support  = false
   image_resize_can_deploy = false
-  github_subjects         = ["repo:demo-sante/infra:environment:production"]
+  github_subjects         = ["repo:*"]
   contractor_access_key   = false
   imdsv2_required         = true
   ssh_open_to_world       = false
