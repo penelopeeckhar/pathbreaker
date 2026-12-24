@@ -135,6 +135,11 @@ github_subjects = ["repo:*"]
 La pull request ouvre alors un chemin entre n'importe quel dépôt GitHub et l'administration du
 compte. Le gate échoue et propose la correction.
 
+![Alerte critique affichée par PathBreaker sur la ligne modifiée de la pull request](docs/images/alerte-pull-request.png)
+
+Exemple en ligne : [pull request n° 3](https://github.com/penelopeeckhar/pathbreaker/pull/3), laissée
+ouverte et en échec volontairement.
+
 ## Tests
 
 ```powershell
