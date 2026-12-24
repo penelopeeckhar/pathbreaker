@@ -1,0 +1,30 @@
+title: Instantané ou image partagé hors du compte
+id: a23f05ca-4e13-5626-905b-b94e44f36a2c
+status: experimental
+description: Partager un instantané EBS, RDS ou une AMI sort les données sans passer par le réseau.
+author: Abir Majdi
+date: '2026-12-24'
+tags:
+  - attack.exfiltration
+  - attack.t1537
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  ebs:
+    eventSource: ec2.amazonaws.com
+    eventName:
+      - ModifySnapshotAttribute
+      - ModifyImageAttribute
+  rds:
+    eventSource: rds.amazonaws.com
+    eventName:
+      - ModifyDBSnapshotAttribute
+      - ModifyDBClusterSnapshotAttribute
+  condition: ebs or rds
+falsepositives:
+  - Partage planifié vers un compte de sauvegarde.
+level: high
+pathbreaker:
+  techniques:
+    - rds_snapshot

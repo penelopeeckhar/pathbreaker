@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import product
 
 from .config import Config
 from .fixes import GITHUB, Fix
 from .iam import Decision, as_list, authorize, evaluate, is_admin
-from .model import DataStore, Inventory, Principal, Workload
+from .model import DataStore, Inventory, Principal, Workload, account_of
 
 INTERNET = "entree:internet"
 ANY_REPO = "entree:depot-github-quelconque"
@@ -41,12 +42,17 @@ TECHNIQUES = {
     "create_key": ("Créer une clé d'accès pour un autre utilisateur", "T1098.001"),
     "passrole_lambda": ("Donner un rôle à une nouvelle fonction (PassRole)", "T1548.005"),
     "passrole_ec2": ("Donner un rôle à une nouvelle machine (PassRole)", "T1548.005"),
+    "passrole_ecs": ("Donner un rôle à une nouvelle tâche ECS (PassRole)", "T1548.005"),
+    "passrole_cloudformation": ("Donner un rôle à une nouvelle pile CloudFormation", "T1548.005"),
     "lambda_code": ("Remplacer le code d'une fonction existante", "T1648"),
     "ssm_command": ("Exécuter une commande par SSM", "T1651"),
     "admin": ("Droits administrateur déjà présents", "T1078.004"),
     "public_bucket": ("Lire un bucket public", "T1530"),
     "read_s3": ("Lire les objets du bucket", "T1530"),
     "read_secret": ("Lire le secret", "T1555.006"),
+    "read_dynamodb": ("Lire la table DynamoDB", "T1530"),
+    "public_db": ("Attaquer une base de données exposée sur Internet", "T1190"),
+    "rds_snapshot": ("Copier la base par un instantané partagé", "T1537"),
 }
 
 
@@ -64,6 +70,9 @@ def label(node: str) -> str:
         return LABELS[node]
     kind, name = node.split(":", 1)
     base, _, mode = name.partition("#")
+    plain, _, scope = base.partition("@")
+    if scope:
+        base = f"{LABELS.get(f'{kind}:{plain}', plain)} [{scope}]"
     if kind == "ec2":
         return f"{base} ({'accès système' if mode == 'shell' else 'service web'})"
     return f"{base} (fonction)" if kind == "lambda" else base
@@ -123,6 +132,20 @@ class Path:
         return " → ".join(label(n) for n in self.nodes)
 
 
+def admin_node(p: Principal) -> str:
+    return f"{ADMIN}@{p.scope}" if p.scope else ADMIN
+
+
+def nacl_allows(w: Workload, port: int) -> bool:
+    """Première règle entrante applicable, dans l'ordre des numéros, pour une adresse quelconque."""
+    for rule in sorted(w.nacl, key=lambda r: r["number"]):
+        if rule["cidr"] not in WORLD or rule["proto"] not in ("-1", "6"):
+            continue
+        if rule["proto"] == "-1" or rule["from"] <= port <= rule["to"]:
+            return bool(rule["allow"])
+    return not w.nacl  # aucune NACL connue : on garde le chemin
+
+
 class Builder:
     def __init__(self, inv: Inventory, cfg: Config) -> None:
         self.inv, self.cfg = inv, cfg
@@ -138,7 +161,7 @@ class Builder:
             if p.arn in self.admins:
                 self._add(
                     p.node,
-                    ADMIN,
+                    admin_node(p),
                     "admin",
                     [Fix("remove_admin", p.node, f"Retirer les droits administrateur de {p.name}")],
                 )
@@ -149,6 +172,7 @@ class Builder:
                     self._read(p, store)
         for store in self.inv.data.values():
             self._public_bucket(store)
+            self._public_db(store)
         return self.edges
 
     # --- Outils ------------------------------------------------------------------
@@ -180,7 +204,7 @@ class Builder:
     # --- Points d'entrée -----------------------------------------------------------
     def _ec2(self, w: Workload) -> None:
         web, shell = f"{w.node}#web", f"{w.node}#shell"
-        if w.public_ip:
+        if w.public_ip and w.internet_route:
             for gid in w.security_groups:
                 group = self.inv.security_groups[gid]
                 for rule in group.ingress:
@@ -194,9 +218,13 @@ class Builder:
                         f"de {group.name} à {rule['cidr']}",
                         {"group": group.name, **rule},
                     )  # fmt: skip
-                    if everything or any(rule["from"] <= p <= rule["to"] for p in ADMIN_PORTS):
-                        self._add(INTERNET, shell, "admin_port", [fix])
-                    else:
+                    risky = [
+                        p for p in ADMIN_PORTS if everything or rule["from"] <= p <= rule["to"]
+                    ]
+                    if risky:
+                        if any(nacl_allows(w, p) for p in risky):
+                            self._add(INTERNET, shell, "admin_port", [fix])
+                    elif nacl_allows(w, rule["from"]):
                         public = self.cfg.is_public_service(w.node, rule["from"])
                         note = "service public assumé" if public else ""
                         self._add(INTERNET, web, "exploit_web", [] if public else [fix], note=note)
@@ -267,32 +295,37 @@ class Builder:
         for arn in p.managed_policies:
             got = self._can(p, "iam:CreatePolicyVersion", arn)
             if got.granted:
-                self._add(p.node, ADMIN, "policy_version", [self._deny(p, ["iam:CreatePolicyVersion"], arn)], got)  # fmt: skip
+                self._add(p.node, admin_node(p), "policy_version", [self._deny(p, ["iam:CreatePolicyVersion"], arn)], got)  # fmt: skip
         for verb in ("Attach", "Put"):
             action = f"iam:{verb}{p.kind.capitalize()}Policy"
             got = self._can(p, action, p.arn)
             if got.granted:
-                self._add(p.node, ADMIN, "self_attach", [self._deny(p, [action], p.arn)], got)
+                self._add(
+                    p.node, admin_node(p), "self_attach", [self._deny(p, [action], p.arn)], got
+                )
 
         for q in inv.principals.values():
             if q.arn == p.arn:
+                continue
+            if q.account != p.account:
+                # Entre comptes, seul sts:AssumeRole permet de changer d'identité.
+                if q.kind == "role":
+                    self._assume(p, q)
                 continue
             if q.kind == "user":
                 got = self._can(p, "iam:CreateAccessKey", q.arn)
                 if got.granted:
                     self._add(p.node, q.node, "create_key", [self._deny(p, ["iam:CreateAccessKey"], q.arn)], got)  # fmt: skip
                 continue
-            got = self._can(
-                p, "sts:AssumeRole", q.arn, resource_policy=q.trust, needs_resource_policy=True
-            )
-            if got.granted:
-                self._add(p.node, q.node, "assume_role", [self._deny(p, ["sts:AssumeRole"], q.arn)], got)  # fmt: skip
+            self._assume(p, q)
             got = self._can(p, "iam:UpdateAssumeRolePolicy", q.arn)
             if got.granted:
                 self._add(p.node, q.node, "update_trust", [self._deny(p, ["iam:UpdateAssumeRolePolicy"], q.arn)], got)  # fmt: skip
             self._passrole(p, q)
 
         for w in inv.workloads.values():
+            if account_of(w.arn) != p.account:
+                continue
             if w.kind == "lambda":
                 got = self._can(p, "lambda:UpdateFunctionCode", w.arn)
                 if got.granted:
@@ -303,6 +336,15 @@ class Builder:
                     if got.granted:
                         self._add(p.node, f"{w.node}#shell", "ssm_command", [self._deny(p, [action], w.arn)], got)  # fmt: skip
 
+    def _assume(self, p: Principal, q: Principal) -> None:
+        got = self._can(
+            p, "sts:AssumeRole", q.arn,
+            resource_policy=q.trust, needs_resource_policy=True, resource_account=q.account,
+        )  # fmt: skip
+        if got.granted:
+            fix = self._deny(p, ["sts:AssumeRole"], q.arn)
+            self._add(p.node, q.node, "assume_role", [fix], got)
+
     def _passrole(self, p: Principal, q: Principal) -> None:
         """PassRole seul ne donne rien : il faut aussi pouvoir lancer un service qui prend le rôle."""
         trusted = {
@@ -311,7 +353,7 @@ class Builder:
             if stmt["Effect"] == "Allow" and isinstance(stmt.get("Principal"), dict)
             for s in as_list(stmt["Principal"].get("Service"))
         }
-        prefix = f"{self.inv.region}:{self.inv.account}"
+        prefix = f"{self.inv.region}:{p.account}"
         function = f"arn:aws:lambda:{prefix}:function:nouvelle"
         launchers = {
             "lambda.amazonaws.com": (
@@ -321,6 +363,22 @@ class Builder:
             "ec2.amazonaws.com": (
                 "passrole_ec2",
                 [("ec2:RunInstances", f"arn:aws:ec2:{prefix}:instance/*")],
+            ),
+            "ecs-tasks.amazonaws.com": (
+                "passrole_ecs",
+                [
+                    ("ecs:RegisterTaskDefinition", "*"),
+                    ("ecs:RunTask", f"arn:aws:ecs:{prefix}:task-definition/nouvelle:1"),
+                ],
+            ),
+            "cloudformation.amazonaws.com": (
+                "passrole_cloudformation",
+                [
+                    (
+                        "cloudformation:CreateStack",
+                        f"arn:aws:cloudformation:{prefix}:stack/nouvelle/*",
+                    )
+                ],
             ),
         }
         for service, (technique, needed) in launchers.items():
@@ -340,8 +398,11 @@ class Builder:
 
     # --- Lecture des données -----------------------------------------------------------
     def _read(self, p: Principal, store: DataStore) -> None:
+        if store.kind == "rds":
+            self._snapshot(p, store)
+            return
         if store.kind == "s3":
-            action, technique = "s3:GetObject", "read_s3"
+            actions, technique = ["s3:GetObject"], "read_s3"
             candidates = {f"{store.arn}/objet"} | {
                 r.replace("*", "objet")
                 for s in p.statements
@@ -349,22 +410,30 @@ class Builder:
                 if r.startswith(f"{store.arn}/")
             }
             denied = f"{store.arn}/*"
+        elif store.kind == "dynamodb":
+            verbs = ("GetItem", "BatchGetItem", "Query", "Scan")
+            actions, technique = [f"dynamodb:{v}" for v in verbs], "read_dynamodb"
+            candidates, denied = {store.arn}, store.arn
         else:
-            action, technique = "secretsmanager:GetSecretValue", "read_secret"
+            actions, technique = ["secretsmanager:GetSecretValue"], "read_secret"
             candidates, denied = {store.arn}, store.arn
         got = Decision.NONE
-        for resource in sorted(candidates):
-            result = self._can(p, action, resource, resource_policy=store.policy)
+        for action, resource in product(actions, sorted(candidates)):
+            result = self._can(
+                p, action, resource, resource_policy=store.policy, resource_account=store.account
+            )
             if result.granted and got is not Decision.ALLOW:
                 got = result
         if not got.granted:
             return
-        fixes = [self._deny(p, [action], denied)]
+        fixes = [self._deny(p, actions, denied)]
         if key := self.inv.keys.get(store.kms_key or ""):
             # Donnée chiffrée par une clé client : sans kms:Decrypt, la lecture échoue.
             kms = self._can(
-                p, "kms:Decrypt", key.arn, resource_policy=key.policy, needs_resource_policy=True
-            )
+                p, "kms:Decrypt", key.arn,
+                resource_policy=key.policy, needs_resource_policy=True,
+                resource_account=account_of(key.arn),
+            )  # fmt: skip
             if not kms.granted:
                 return
             if kms is Decision.CONDITIONAL:
@@ -372,13 +441,41 @@ class Builder:
             fixes.append(self._deny(p, ["kms:Decrypt"], key.arn))
         self._add(p.node, store.node, technique, fixes, got)
 
+    def _snapshot(self, p: Principal, store: DataStore) -> None:
+        """Créer un instantané puis l'ouvrir à un autre compte : la base part sans mot de passe.
+
+        Une base chiffrée est écartée : la partager exige en plus des droits sur sa clé.
+        """
+        if store.encrypted or store.account != p.account:
+            return
+        copy = store.arn.replace(":db:", ":snapshot:") + "-copie"
+        steps = [("rds:CreateDBSnapshot", store.arn), ("rds:ModifyDBSnapshotAttribute", copy)]
+        decisions = [self._can(p, action, resource) for action, resource in steps]
+        if all(d.granted for d in decisions):
+            worst = Decision.CONDITIONAL if Decision.CONDITIONAL in decisions else Decision.ALLOW
+            fixes = [self._deny(p, [action], "*") for action, _ in steps]
+            self._add(p.node, store.node, "rds_snapshot", fixes, worst)
+
+    def _public_db(self, store: DataStore) -> None:
+        if store.kind != "rds" or not store.public_endpoint or store.port is None:
+            return
+        for gid in store.security_groups:
+            group = self.inv.security_groups[gid]
+            for rule in group.ingress:
+                covers = rule["proto"] == "-1" or rule["from"] <= store.port <= rule["to"]
+                if rule["cidr"] in WORLD and covers:
+                    title = f"Fermer le port {store.port} de {group.name} à {rule['cidr']}"
+                    fix = Fix("close_port", store.node, title, {"group": group.name, **rule})
+                    self._add(INTERNET, store.node, "public_db", [fix])
+
 
 def build(inv: Inventory, cfg: Config) -> list[Edge]:
     return Builder(inv, cfg).build()
 
 
 def targets(inv: Inventory) -> set[str]:
-    return {ADMIN} | {d.node for d in inv.data.values() if d.sensitive}
+    admins = {f"{ADMIN}@{scope}" for scope in inv.accounts} or {ADMIN}
+    return admins | {d.node for d in inv.data.values() if d.sensitive}
 
 
 def find_paths(

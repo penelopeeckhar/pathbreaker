@@ -15,7 +15,7 @@ from .config import Config
 from .controls import check, prioritise
 from .fixes import Remediator
 from .graph import analyse
-from .model import Inventory
+from .model import Inventory, merge
 from .planner import Plan, plan
 from .sigma import load_rules
 
@@ -37,7 +37,12 @@ def _print_plan(paths: int, result: Plan) -> None:
 
 def scan(args: argparse.Namespace) -> int:
     cfg = Config.load(args.config)
-    inv = Inventory.load(args.snapshot) if args.snapshot else _collect(args)
+    if not args.snapshot:
+        inv = _collect(args)
+    elif len(args.snapshot) == 1:
+        inv = Inventory.load(args.snapshot[0])
+    else:
+        inv = merge({Path(f).stem: Inventory.load(f) for f in args.snapshot})
     if args.save:
         inv.save(args.save)
     paths, result = analyse(inv, cfg), plan(inv, cfg)
@@ -144,6 +149,33 @@ def demo(args: argparse.Namespace) -> int:
     return 0 if all(r.reached for r in before) and not any(r.reached for r in after) else 1
 
 
+def demo_org(args: argparse.Namespace) -> int:
+    """Deux comptes sans chemin d'attaque pris séparément, un chemin une fois réunis."""
+    from .lab.org import seed_org
+    from .lab.twin import Twin
+
+    cfg = Config.load(args.config)
+    with Twin() as running:
+        inventories = {
+            name: Collector(session, running.endpoint).collect()
+            for name, session in seed_org(running).items()
+        }
+    for name, inv in inventories.items():
+        print(f"compte {name} seul : {len(analyse(inv, cfg))} chemin(s)")
+    whole = merge(inventories)
+    paths, result = analyse(whole, cfg), plan(whole, cfg)
+    print("\nles deux comptes réunis :")
+    for p in paths:
+        print(f"  [chemin] {p}")
+    _print_plan(len(paths), result)
+    if args.report:
+        findings = prioritise(check(whole), paths, result.fixes)
+        page = report.html(whole, paths, result, findings, load_rules(args.detections))
+        gate.write(args.report, page)
+        print(f"Rapport : {args.report}")
+    return 0 if paths and not result.remaining else 1
+
+
 def twin(args: argparse.Namespace) -> int:
     """Laisse un jumeau allumé, pour y lancer Terraform ou l'AWS CLI."""
     import threading
@@ -178,7 +210,10 @@ def parser() -> argparse.ArgumentParser:
         return c
 
     c = command("scan", scan, "analyser un compte", aws=True)
-    c.add_argument("--snapshot", help="analyser un inventaire JSON au lieu d'un compte")
+    c.add_argument(
+        "--snapshot", nargs="+",
+        help="analyser des inventaires JSON ; plusieurs fichiers = plusieurs comptes",
+    )  # fmt: skip
     c.add_argument("--save", help="enregistrer l'inventaire JSON")
     c.add_argument("--report", help="écrire le rapport HTML")
     c.add_argument("--expect", type=int, help="échouer si le nombre de chemins diffère")
@@ -198,6 +233,9 @@ def parser() -> argparse.ArgumentParser:
 
     c = command("demo", demo, "scénario complet sur le jumeau AWS")
     c.add_argument("--out", default="out")
+
+    c = command("demo-org", demo_org, "chemin d'attaque entre deux comptes AWS")
+    c.add_argument("--report", help="écrire le rapport HTML")
 
     c = command("twin", twin, "démarrer un jumeau AWS local")
     c.add_argument("--port", type=int, default=5000)

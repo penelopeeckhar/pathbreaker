@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .iam import as_list
-from .model import Inventory, Principal
+from .model import Inventory, Principal, node_name
 
 DEFAULT_EFFORT = {
     "close_port": 1,
@@ -76,7 +76,7 @@ def _simulate_one(inv: Inventory, fix: Fix) -> None:
         principal.trust = tighten_oidc(principal.trust, p["subjects"])
     elif fix.kind == "restrict_trust":
         principal = inv.principal(fix.target)
-        principal.trust = close_trust(principal.trust, inv.account)
+        principal.trust = close_trust(principal.trust, principal.account)
     elif fix.kind == "require_imdsv2":
         for w in inv.workloads.values():
             if w.node == fix.target:
@@ -205,7 +205,7 @@ class Remediator:
         )
 
     def _protect_function_url(self, fix: Fix) -> dict[str, Any]:
-        name = fix.target.split(":", 1)[1]
+        name = node_name(fix.target)
         self._client("lambda").update_function_url_config(FunctionName=name, AuthType="AWS_IAM")
         return self._undo(
             fix, "lambda", "update_function_url_config", FunctionName=name, AuthType="NONE"
@@ -226,7 +226,7 @@ class Remediator:
         )
 
     def _block_public_bucket(self, fix: Fix) -> dict[str, Any]:
-        bucket = fix.target.split(":", 1)[1]
+        bucket = node_name(fix.target)
         flags = (
             "BlockPublicAcls",
             "IgnorePublicAcls",
@@ -241,7 +241,7 @@ class Remediator:
 
 # --- Équivalent Terraform --------------------------------------------------------
 def terraform(fix: Fix) -> str:
-    p, name = fix.params, fix.target.split(":", 1)[1]
+    p, name = fix.params, node_name(fix.target)
     if fix.kind == "deny_action":
         return (
             f"# {fix.target} : retirer ces droits de la politique (préférable à un Deny)\n"

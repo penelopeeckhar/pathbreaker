@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pathbreaker"
-version = "1.0.0"
+version = "1.1.0"
 description = "Trouver, prouver et couper les chemins d'attaque AWS avant le déploiement"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,7 +13,7 @@ authors = [{ name = "Abir Majdi" }]
 dependencies = ["boto3>=1.40", "pyyaml>=6.0"]
 
 [project.optional-dependencies]
-lab = ["moto[server,awslambda,cloudtrail,ec2,iam,kms,s3,secretsmanager,sts]>=5.2,<5.3"]
+lab = ["moto[server,awslambda,cloudtrail,dynamodb,ec2,iam,kms,rds,s3,secretsmanager,sts]>=5.2,<5.3"]
 dev = ["pathbreaker[lab]", "pytest>=8", "ruff>=0.15", "bandit>=1.8", "pysigma>=0.11"]
 
 [project.scripts]

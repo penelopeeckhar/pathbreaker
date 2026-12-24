@@ -124,6 +124,11 @@ def evaluate(
 
 def names_principal(stmt: dict[str, Any], principal: Principal, account: str) -> str | None:
     """« direct » si l'ARN (ou *) est cité, « account » si la confiance est donnée au compte."""
+    if "NotPrincipal" in stmt:
+        # Vise tout le monde sauf les identités citées.
+        excluded = stmt["NotPrincipal"]
+        listed = as_list(excluded.get("AWS")) if isinstance(excluded, dict) else [excluded]
+        return None if principal.arn in listed or "*" in listed else "direct"
     block = stmt.get("Principal")
     if block == "*":
         return "direct"
@@ -139,11 +144,11 @@ def names_principal(stmt: dict[str, Any], principal: Principal, account: str) ->
 
 
 def _resource_side(
-    inv: Inventory, stmts: list[dict[str, Any]], p: Principal, action: str, resource: str, ctx: dict
+    stmts: list[dict[str, Any]], p: Principal, action: str, resource: str, ctx: dict
 ) -> tuple[Decision, Decision]:
     """Décision des énoncés qui citent le principal, puis de ceux qui délèguent au compte."""
-    direct = [s for s in stmts if names_principal(s, p, inv.account) == "direct"]
-    account = [s for s in stmts if names_principal(s, p, inv.account) == "account"]
+    direct = [s for s in stmts if names_principal(s, p, p.account) == "direct"]
+    account = [s for s in stmts if names_principal(s, p, p.account) == "account"]
     return evaluate(direct, action, resource, ctx), evaluate(account, action, resource, ctx)
 
 
@@ -169,22 +174,26 @@ def authorize(
     resource_policy: list[dict[str, Any]] | None = None,
     ctx: dict[str, str] | None = None,
     needs_resource_policy: bool = False,
+    resource_account: str = "",
 ) -> Decision:
-    """Un principal du compte peut-il faire `action` sur `resource` ?
+    """Un principal peut-il faire `action` sur `resource` ?
 
     `needs_resource_policy` : cas de KMS et de sts:AssumeRole, où la politique de
     la ressource doit autoriser elle aussi (en citant le principal ou le compte).
+
+    `resource_account` : si la ressource est dans un autre compte, AWS exige un
+    accord des deux côtés, même quand le principal est cité directement.
     """
     ctx = {
         "aws:PrincipalArn": p.arn,
-        "aws:PrincipalAccount": inv.account,
+        "aws:PrincipalAccount": p.account,
         "aws:RequestedRegion": inv.region,
         **(ctx or {}),
     }
 
     limits = []
-    if inv.scps:
-        docs = [s for doc in inv.scps for s in statements(doc)]
+    if scps := inv.scps_for(p.account):
+        docs = [s for doc in scps for s in statements(doc)]
         has_allow = any(s["Effect"] == "Allow" for s in docs)
         scp = evaluate(docs, action, resource, ctx)
         if scp is Decision.DENY:
@@ -195,11 +204,13 @@ def authorize(
         limits.append(evaluate(p.boundary, action, resource, ctx))
 
     identity = evaluate(p.statements, action, resource, ctx)
-    direct, delegated = _resource_side(inv, resource_policy or [], p, action, resource, ctx)
+    direct, delegated = _resource_side(resource_policy or [], p, action, resource, ctx)
     if Decision.DENY in (identity, direct, delegated, *limits):
         return Decision.DENY
 
-    if needs_resource_policy:
+    if resource_account and resource_account != p.account:
+        granted = _weakest(identity, _strongest(direct, delegated))
+    elif needs_resource_policy:
         granted = _strongest(direct, _weakest(identity, delegated))
     else:
         granted = _strongest(identity, direct)

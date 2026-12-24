@@ -51,15 +51,34 @@ flowchart LR
 
 | Étape | Contenu | Fichier |
 |---|---|---|
-| **Collecter** | Inventaire en lecture seule : IAM, EC2, Lambda, S3, KMS, Secrets Manager, CloudTrail | [`collect.py`](pathbreaker/collect.py) |
-| **Autoriser** | Évaluateur IAM : Deny explicite, SCP, permissions boundary, politiques d'identité et de ressource, conditions | [`iam.py`](pathbreaker/iam.py) |
-| **Relier** | 22 techniques d'attaque reliées à MITRE ATT&CK : SSRF vers IMDS, `PassRole`, `CreatePolicyVersion`, OIDC GitHub trop large | [`graph.py`](pathbreaker/graph.py) |
+| **Collecter** | Inventaire en lecture seule : IAM, EC2, réseau, Lambda, S3, DynamoDB, RDS, KMS, Secrets Manager, CloudTrail | [`collect.py`](pathbreaker/collect.py) |
+| **Autoriser** | Évaluateur IAM : Deny explicite, SCP, permissions boundary, politiques d'identité et de ressource, conditions, accès entre comptes | [`iam.py`](pathbreaker/iam.py) |
+| **Relier** | 27 techniques d'attaque reliées à MITRE ATT&CK : SSRF vers IMDS, `PassRole`, `CreatePolicyVersion`, OIDC GitHub trop large | [`graph.py`](pathbreaker/graph.py) |
 | **Choisir** | Ensemble de corrections d'effort minimal, prouvé optimal | [`planner.py`](pathbreaker/planner.py) |
 | **Corriger** | Application par API, avec journal et annulation | [`fixes.py`](pathbreaker/fixes.py) |
 | **Prouver** | Rejeu de chaque attaque avant et après correction | [`lab/replay.py`](pathbreaker/lab/replay.py) |
-| **Détecter** | 8 règles Sigma testées sur les attaques et sur du trafic normal | [`detections/`](detections) |
+| **Détecter** | 11 règles Sigma testées sur les attaques, sur du trafic normal et sur de [vrais journaux AWS](docs/VALIDATION.md) | [`detections/`](detections) |
 | **Prévenir** | Garde-fous OPA/Rego sur le plan Terraform, 4 SCP | [`policies/`](policies) |
 | **Bloquer** | Gate CI qui refuse une pull request seulement si elle ouvre un nouveau chemin | [`gate.py`](pathbreaker/gate.py) |
+
+## Entre deux comptes
+
+```powershell
+pathbreaker demo-org
+```
+
+```text
+compte dev seul : 0 chemin(s)
+compte prod seul : 0 chemin(s)
+
+les deux comptes réunis :
+  [chemin] dépôt GitHub quelconque → ci-dev [dev] → deploiement [prod] → dossiers [prod]
+```
+
+Une CI trop ouverte en développement, un rôle de production qui fait confiance au compte de
+développement : chaque compte paraît sain, l'ensemble ne l'est pas. Pour une vraie organisation,
+collecter chaque compte séparément (`scan --save dev.json`), puis les réunir :
+`pathbreaker scan --snapshot dev.json prod.json`.
 
 ## Trois choix de conception
 
@@ -128,21 +147,24 @@ pytest
 - **Bout en bout** : attaques avant et après, puis application et annulation de chaque correction.
 - **Détections** : chaque règle doit se déclencher sur l'attaque qu'elle annonce et rester muette
   sur 9 activités normales.
+- **Vrais journaux** : 98 événements CloudTrail publics. Ils ont révélé une règle qui manquait un vol
+  réel et criait sur l'agent SSM ([détails](docs/VALIDATION.md)).
 
 ## Limites connues
 
-- Un seul compte AWS. Pas d'accès inter-comptes, d'Azure ni de GCP.
-- Services couverts : IAM, EC2, Lambda, S3, KMS, Secrets Manager, CloudTrail. Un chemin qui passe
-  par ECS, RDS ou CloudFormation n'est pas vu.
-- Les politiques de session, `NotPrincipal`, les ACL S3, les NACL et les tables de routage ne sont
-  pas évaluées.
-- L'exposition réseau suppose une adresse publique et un groupe de sécurité ouvert.
+- AWS seulement. Pas d'Azure ni de GCP.
+- Services couverts : IAM, EC2, Lambda, S3, DynamoDB, RDS, KMS, Secrets Manager, CloudTrail, ainsi que
+  l'élévation de droits par ECS et CloudFormation. Un chemin qui passe par un autre service n'est pas vu.
+- Testé sur AWS simulé, pas encore sur un vrai compte.
+- Les politiques de session n'existent qu'au moment de l'appel : aucune analyse de configuration ne
+  peut les voir. Les ACL S3 sont signalées pour les buckets, pas objet par objet.
+- L'exposition réseau combine adresse publique, route Internet, NACL entrante et groupe de sécurité.
+  Les répartiteurs de charge, le peering et les VPN ne sont pas suivis.
 - Les URL Lambda publiques et le service web sont supposés vulnérables : c'est une hypothèse
   d'attaque, pas un test applicatif.
+- Les chemins ECS, CloudFormation, RDS et DynamoDB sont trouvés et testés, mais pas rejoués.
 - Le contrôle IAM de moto est complété sur trois points, expliqués dans
   [`lab/moto_patch.py`](pathbreaker/lab/moto_patch.py).
-- Les événements CloudTrail sont reconstruits au format AWS à partir des appels du lab. Les règles
-  restent à ajuster sur de vrais journaux.
 
 ## Projets proches
 

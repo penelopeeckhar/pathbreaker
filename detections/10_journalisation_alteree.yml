@@ -1,0 +1,26 @@
+title: Journalisation CloudTrail arrêtée ou réduite
+id: 5195d673-3f18-56cd-bf2c-e88bd36c7b55
+status: experimental
+description: Un attaquant coupe les journaux pour cacher la suite. Aucune équipe ne le fait hors de Terraform.
+author: Abir Majdi
+date: '2026-12-24'
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: cloudtrail.amazonaws.com
+    eventName:
+      - StopLogging
+      - DeleteTrail
+      - UpdateTrail
+      - PutEventSelectors
+  terraform:
+    userIdentity.sessionContext.sessionIssuer.userName: terraform-prod
+    userAgent|contains: Terraform
+  condition: selection and not terraform
+falsepositives:
+  - Suppression volontaire d'un environnement de test.
+level: critical
+pathbreaker:
+  techniques: []

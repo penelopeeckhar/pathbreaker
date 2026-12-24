@@ -79,9 +79,16 @@ def check(inv: Inventory) -> list[Finding]:
                 add("S3.8", d.node, "Blocage de l'accès public absent", "élevée", "PR.DS-01", "block_public_bucket")  # fmt: skip
             if not d.tls_only:
                 add("S3.5", d.node, "Requêtes sans TLS acceptées", "moyenne", "PR.DS-02")
+            if d.public_acl:
+                add("PB.5", d.node, "ACL de bucket ouverte au public", "élevée", "PR.AA-05")
             if not d.kms_key:
                 add("S3.17", d.node, "Pas de chiffrement par clé KMS", "faible", "PR.DS-01")
-        elif not d.rotation:
+        elif d.kind == "rds":
+            if d.public_endpoint:
+                add("RDS.2", d.node, "Base accessible depuis Internet", "critique", "PR.IR-01", "close_port")  # fmt: skip
+            if not d.encrypted:
+                add("RDS.3", d.node, "Base non chiffrée au repos", "moyenne", "PR.DS-01")
+        elif d.kind == "secret" and not d.rotation:
             add("SecretsManager.1", d.node, "Rotation du secret inactive", "moyenne", "PR.AA-01")
 
     for k in inv.keys.values():

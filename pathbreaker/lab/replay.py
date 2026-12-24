@@ -148,6 +148,8 @@ class Attacker:
         name = edge.src.split(":")[1].split("#")[0]
         vm = next(w.id for w in self.inv.workloads.values() if w.kind == "ec2" and w.name == name)
         self._become(edge.dst, vm)
+        if edge.technique == "imds_theft":
+            self.identity["sessionContext"]["ec2RoleDelivery"] = "1.0"
         self._call("sts", "get_caller_identity")
         return f"identifiants du rôle obtenus, session {vm}"
 

@@ -24,6 +24,8 @@ KINDS = {
     "user": "utilisateur IAM",
     "s3": "bucket S3",
     "secret": "secret",
+    "dynamodb": "table DynamoDB",
+    "rds": "base RDS",
     "cible": "compte entier",
 }
 
@@ -66,7 +68,9 @@ def _split(node: str) -> tuple[str, str]:
     kind, name = node.split(":", 1)
     base, _, mode = name.partition("#")
     label = {"web": " (service web)", "shell": " (accès système)"}.get(mode, "")
-    return LABELS.get(node, base), KINDS[kind] + label
+    plain, _, scope = base.partition("@")
+    where = f", compte {scope}" if scope else ""
+    return LABELS.get(f"{kind}:{plain}", plain), KINDS[kind] + label + where
 
 
 def graph_svg(paths: list[Path], fixes: list[Fix]) -> str:
@@ -206,6 +210,11 @@ def html(
             "simulateur. « Preuve : modèle » signifie que l'étape n'est pas simulable et qu'elle "
             f"est évaluée sur la configuration en direct.</p>{_replays(*replays, rules)}"
         )
+    where = (
+        "Comptes " + ", ".join(f"{h(s)} ({a})" for s, a in inv.accounts.items())
+        if inv.accounts
+        else f"Compte {inv.account}"
+    )
     left = "".join(f"<li>{h(str(p))}</li>" for p in plan.remaining)
     residual = (
         f"<h2>Risque résiduel</h2><p>Ces chemins ne passent que par des accès métier requis. "
@@ -217,7 +226,7 @@ def html(
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Rapport PathBreaker</title>
 <style>{CSS}</style></head><body><main>
 <h1>{h(title)}</h1>
-<p class="soft">Compte {inv.account}, région {inv.region}. {len(inv.principals)} identités,
+<p class="soft">{where}, région {inv.region}. {len(inv.principals)} identités,
 {len(inv.workloads)} charges de calcul, {len(inv.data)} magasins de données analysés.</p>
 <div class="flow"><div><b>{len(findings)}</b><span>constats de configuration</span></div>
 <div><b>{n}</b><span>chemins d'attaque réels</span></div>

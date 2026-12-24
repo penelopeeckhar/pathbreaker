@@ -9,3 +9,6 @@ updates:
   - package-ecosystem: terraform
     directories: [/infra/hardened, /infra/vulnerable]
     schedule: { interval: monthly }
+    # La version du fournisseur suit ce que moto sait simuler : mise à jour à la main.
+    ignore:
+      - dependency-name: hashicorp/aws

@@ -15,7 +15,7 @@ from typing import Any
 
 from .config import Config
 from .graph import Path, analyse
-from .model import Inventory
+from .model import Inventory, node_name
 from .planner import Plan, plan
 
 
@@ -83,7 +83,7 @@ def sarif(v: Verdict, infra: File) -> dict[str, Any]:
             },
         )
         node = fix.target if fix else edge.dst
-        uri, line = _locate(node.split(":", 1)[1], infra)
+        uri, line = _locate(node_name(node), infra)
         advice = f" Correction : {fix.title}." if fix else ""
         results.append(
             {

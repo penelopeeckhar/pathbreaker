@@ -24,6 +24,8 @@ ABSENT = {
     "NoSuchTagSet",
     "ServerSideEncryptionConfigurationNotFoundError",
     "ResourceNotFoundException",
+    "PolicyNotFoundException",
+    "OwnershipControlsNotFoundError",
 }
 
 
@@ -63,6 +65,10 @@ class Collector:
         self._lambda(inv)
         self._s3(inv)
         self._secrets(inv)
+        self._dynamodb(inv)
+        self._rds(inv)
+        for store in inv.data.values():
+            store.account = inv.account
         self._kms(inv)
         self._trails(inv)
         if scp_dir:
@@ -152,6 +158,7 @@ class Collector:
                             }
                         )
                 inv.security_groups[group.id] = group
+        routed, nacls = self._network(ec2)
         for page in ec2.get_paginator("describe_instances").paginate():
             for reservation in page["Reservations"]:
                 for vm in reservation["Instances"]:
@@ -170,6 +177,7 @@ class Collector:
                     groups = {g["GroupId"] for g in vm.get("SecurityGroups", [])}
                     for eni in vm.get("NetworkInterfaces", []):
                         groups |= {g["GroupId"] for g in eni.get("Groups", [])}
+                    subnet, vpc = vm.get("SubnetId"), vm.get("VpcId")
                     inv.workloads[vid] = Workload(
                         id=vid,
                         name=_tag(vm.get("Tags"), "Name", vid),
@@ -179,7 +187,46 @@ class Collector:
                         public_ip=bool(vm.get("PublicIpAddress")),
                         imds_v1=enabled and meta.get("HttpTokens", "optional") != "required",
                         security_groups=sorted(groups),
+                        internet_route=routed.get(subnet, routed.get(vpc, False)),
+                        nacl=nacls.get(subnet, []),
                     )
+
+    @staticmethod
+    def _network(ec2: Any) -> tuple[dict[str, bool], dict[str, list[dict[str, Any]]]]:
+        """Pour chaque sous-réseau : mène-t-il à Internet, et quelles règles NACL entrantes ?
+
+        Un sous-réseau sans table associée suit la table principale du VPC, d'où
+        la seconde clé possible (identifiant du VPC).
+        """
+        routed: dict[str, bool] = {}
+        for page in ec2.get_paginator("describe_route_tables").paginate():
+            for table in page["RouteTables"]:
+                public = any(
+                    r.get("GatewayId", "").startswith("igw-")
+                    and (r.get("DestinationCidrBlock") or r.get("DestinationIpv6CidrBlock"))
+                    in ("0.0.0.0/0", "::/0")
+                    for r in table["Routes"]
+                )
+                for link in table["Associations"]:
+                    routed[link.get("SubnetId") or table["VpcId"]] = public
+        nacls: dict[str, list[dict[str, Any]]] = {}
+        for page in ec2.get_paginator("describe_network_acls").paginate():
+            for acl in page["NetworkAcls"]:
+                rules = [
+                    {
+                        "number": e["RuleNumber"],
+                        "allow": e["RuleAction"] == "allow",
+                        "proto": str(e["Protocol"]),
+                        "from": e.get("PortRange", {}).get("From", 0),
+                        "to": e.get("PortRange", {}).get("To", 65535),
+                        "cidr": e.get("CidrBlock") or e.get("Ipv6CidrBlock", ""),
+                    }
+                    for e in acl["Entries"]
+                    if not e["Egress"]
+                ]
+                for link in acl["Associations"]:
+                    nacls[link["SubnetId"]] = rules
+        return routed, nacls
 
     def _lambda(self, inv: Inventory) -> None:
         client = self._client("lambda")
@@ -209,6 +256,13 @@ class Collector:
             for rule in enc.get("ServerSideEncryptionConfiguration", {}).get("Rules", []):
                 key = rule["ApplyServerSideEncryptionByDefault"].get("KMSMasterKeyID", key)
             stmts = statements(_doc(policy))
+            owner = _optional(s3.get_bucket_ownership_controls, Bucket=name)
+            rules = owner.get("OwnershipControls", {}).get("Rules", [])
+            acl_off = any(r["ObjectOwnership"] == "BucketOwnerEnforced" for r in rules)
+            public_acl = any(
+                g["Grantee"].get("URI", "").endswith(("/AllUsers", "/AuthenticatedUsers"))
+                for g in s3.get_bucket_acl(Bucket=name)["Grants"]
+            )
             store = DataStore(
                 arn=f"arn:aws:s3:::{name}",
                 name=name,
@@ -217,6 +271,7 @@ class Collector:
                 policy=stmts,
                 kms_key=key,
                 public_blocked=bool(flags.get("RestrictPublicBuckets")),
+                public_acl=public_acl and not acl_off and not flags.get("IgnorePublicAcls"),
                 tls_only=any(
                     s["Effect"] == "Deny" and "aws:SecureTransport" in json.dumps(s) for s in stmts
                 ),
@@ -236,6 +291,40 @@ class Collector:
                     policy=statements(_doc(policy.get("ResourcePolicy"))),
                     kms_key=item.get("KmsKeyId"),
                     rotation=bool(item.get("RotationEnabled")),
+                )
+
+    def _dynamodb(self, inv: Inventory) -> None:
+        db = self._client("dynamodb")
+        for page in db.get_paginator("list_tables").paginate():
+            for name in page["TableNames"]:
+                table = db.describe_table(TableName=name)["Table"]
+                arn = table["TableArn"]
+                tags = db.list_tags_of_resource(ResourceArn=arn).get("Tags")
+                policy = _optional(db.get_resource_policy, ResourceArn=arn).get("Policy")
+                inv.data[arn] = DataStore(
+                    arn=arn,
+                    name=name,
+                    kind="dynamodb",
+                    classification=_tag(tags, "classification", "internal"),
+                    policy=statements(_doc(policy)),
+                    kms_key=table.get("SSEDescription", {}).get("KMSMasterKeyArn"),
+                )
+
+    def _rds(self, inv: Inventory) -> None:
+        rds = self._client("rds")
+        for page in rds.get_paginator("describe_db_instances").paginate():
+            for db in page["DBInstances"]:
+                groups = [g["VpcSecurityGroupId"] for g in db.get("VpcSecurityGroups", [])]
+                inv.data[db["DBInstanceArn"]] = DataStore(
+                    arn=db["DBInstanceArn"],
+                    name=db["DBInstanceIdentifier"],
+                    kind="rds",
+                    classification=_tag(db.get("TagList"), "classification", "internal"),
+                    kms_key=db.get("KmsKeyId"),
+                    encrypted=bool(db.get("StorageEncrypted")),
+                    port=db.get("Endpoint", {}).get("Port"),
+                    public_endpoint=bool(db.get("PubliclyAccessible")),
+                    security_groups=[g for g in groups if g in inv.security_groups],
                 )
 
     def _kms(self, inv: Inventory) -> None:
