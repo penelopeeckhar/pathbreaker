@@ -4,7 +4,7 @@ terraform {
     aws = {
       source = "hashicorp/aws"
       # Branche 6.0.x : les suivantes peuvent lire des API que moto ne simule pas.
-      version = "~> 6.0.0"
+      version = "~> 6.75.0"
     }
     archive = {
       source  = "hashicorp/archive"
