@@ -54,10 +54,13 @@ def test_sarif_vise_la_ligne_modifiee(hardened, cfg, tmp_path):
     """Sinon GitHub n'affiche pas l'alerte dans la pull request."""
     base, head = tmp_path / "base", tmp_path / "head"
     for folder in (base, head):
-        shutil.copytree(ROOT / "infra", folder)
+        shutil.copytree(ROOT / "infra/modules", folder / "modules")
+        (folder / "hardened").mkdir()
+    # Contenu écrit ici, et non lu dans infra/ : une pull request peut l'avoir modifié.
+    code = 'module "platform" {\n  contractor_access_key = false\n  github_subjects = ["%s"]\n}\n'
+    (base / "hardened/main.tf").write_text(code % "repo:demo-sante/infra:ref:x", "utf-8")
     file = head / "hardened/main.tf"
-    text = file.read_text("utf-8")
-    file.write_text(text.replace("repo:demo-sante/infra:environment:production", "repo:*"), "utf-8")
+    file.write_text(code % "repo:*", "utf-8")
 
     verdict = gate.compare(hardened, reopen_oidc(hardened), cfg)
     result = gate.sarif(verdict, head, base)["runs"][0]["results"][0]
