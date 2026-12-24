@@ -1,0 +1,15 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+out/
+pathbreaker-journal.json
+*.sarif
+
+# Terraform : l'état peut contenir des secrets
+.terraform/
+*.tfstate*
+plan.bin
+plan.json
+.build/

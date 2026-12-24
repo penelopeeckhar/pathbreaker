@@ -1,0 +1,38 @@
+title: Modification de droits IAM pouvant donner un accès administrateur
+id: 72aedb1e-e490-5f5d-9ddc-edd973a3c201
+status: experimental
+description: Politique réécrite, politique attachée, confiance modifiée ou clé créée pour un tiers. L'événement
+  est utile même s'il échoue.
+author: Abir Majdi
+date: '2026-12-24'
+tags:
+  - attack.privilege-escalation
+  - attack.t1098.003
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: iam.amazonaws.com
+    eventName:
+      - CreatePolicyVersion
+      - SetDefaultPolicyVersion
+      - AttachRolePolicy
+      - AttachUserPolicy
+      - PutRolePolicy
+      - PutUserPolicy
+      - UpdateAssumeRolePolicy
+      - CreateAccessKey
+  terraform:
+    userIdentity.sessionContext.sessionIssuer.userName: terraform-prod
+    userAgent|contains: Terraform
+  condition: selection and not terraform
+falsepositives:
+  - Intervention manuelle d'urgence, à rapprocher d'un ticket.
+level: critical
+pathbreaker:
+  techniques:
+    - policy_version
+    - self_attach
+    - update_trust
+    - create_key

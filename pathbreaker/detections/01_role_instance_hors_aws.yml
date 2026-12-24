@@ -1,0 +1,32 @@
+title: Identifiants d'une instance EC2 utilisés hors du réseau
+id: c3d1d10f-7b21-5370-8310-d197780eb27d
+status: experimental
+description: Une session de rôle d'instance porte l'identifiant de la machine (i-...). Elle ne doit pas
+  être utilisée depuis une adresse externe.
+author: Abir Majdi
+date: '2026-12-24'
+tags:
+  - attack.credential-access
+  - attack.t1552.005
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    userIdentity.type: AssumedRole
+    userIdentity.arn|re: assumed-role/[^/]+/i-[0-9a-f]+$
+  interne:
+    sourceIPAddress|cidr:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+  service:
+    sourceIPAddress|endswith: .amazonaws.com
+  condition: selection and not interne and not service
+falsepositives:
+  - 'Instance qui sort par une adresse IP publique ou une passerelle NAT : ajouter ces adresses au filtre.'
+level: high
+pathbreaker:
+  techniques:
+    - imds_theft
+    - shell_role

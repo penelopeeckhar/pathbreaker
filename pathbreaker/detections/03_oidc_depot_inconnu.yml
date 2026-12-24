@@ -1,0 +1,28 @@
+title: Rôle pris par un dépôt GitHub hors de l'organisation
+id: 8d664b4d-e3bf-5cb6-b9bd-c8b02eec47f4
+status: experimental
+description: Le sujet du jeton OIDC contient le dépôt appelant. Seuls ceux de demo-sante sont légitimes.
+author: Abir Majdi
+date: '2026-12-24'
+tags:
+  - attack.initial-access
+  - attack.t1199
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: sts.amazonaws.com
+    eventName: AssumeRoleWithWebIdentity
+    userIdentity.identityProvider|contains: token.actions.githubusercontent.com
+  connu:
+    userIdentity.userName|startswith: repo:demo-sante/
+  echec:
+    errorCode|contains: Denied
+  condition: selection and not connu and not echec
+falsepositives:
+  - Changement de nom de l'organisation GitHub.
+level: critical
+pathbreaker:
+  techniques:
+    - oidc_any_repo

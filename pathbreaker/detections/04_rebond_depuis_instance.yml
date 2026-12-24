@@ -1,0 +1,24 @@
+title: Une instance EC2 prend un autre rôle
+id: 70da3245-2178-5cc1-94b6-dc7c979c1f4a
+status: experimental
+description: Dans cet environnement, aucun rôle d'instance n'a de raison d'appeler sts:AssumeRole.
+author: Abir Majdi
+date: '2026-12-24'
+tags:
+  - attack.privilege-escalation
+  - attack.t1548.005
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: sts.amazonaws.com
+    eventName: AssumeRole
+    userIdentity.arn|re: assumed-role/[^/]+/i-[0-9a-f]+$
+  condition: selection
+falsepositives:
+  - 'Agent d''inventaire qui prend un rôle dédié : l''exclure par son ARN.'
+level: high
+pathbreaker:
+  techniques:
+    - assume_role

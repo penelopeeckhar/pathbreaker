@@ -1,0 +1,30 @@
+title: Fonction Lambda créée ou modifiée hors de la CI
+id: 31b076c4-e5d6-5d17-8073-b0b558857e86
+status: experimental
+description: Le nom d'événement CloudTrail de ces API contient une date de version, d'où le préfixe.
+author: Abir Majdi
+date: '2026-12-24'
+tags:
+  - attack.execution
+  - attack.t1648
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: lambda.amazonaws.com
+    eventName|startswith:
+      - CreateFunction2
+      - UpdateFunctionCode2
+  ci:
+    userIdentity.sessionContext.sessionIssuer.userName:
+      - terraform-prod
+      - ci-deploy
+  condition: selection and not ci
+falsepositives:
+  - Correctif manuel en production.
+level: high
+pathbreaker:
+  techniques:
+    - passrole_lambda
+    - lambda_code

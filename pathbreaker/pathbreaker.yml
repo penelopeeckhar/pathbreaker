@@ -1,0 +1,21 @@
+# Contexte métier de l'environnement de démonstration « demo-sante ».
+# Ces choix ne se lisent pas dans AWS : ils se décident avec les équipes.
+
+required_access:
+  - from: role:batch-export
+    to: s3:demo-patients-records
+    why: L'export nocturne vers l'entrepôt de données lit les dossiers.
+
+public_services:
+  - workload: ec2:web-front
+    port: 443
+
+trusted_subjects:
+  - repo:demo-sante/infra:environment:production
+
+# Effort de 1 (réglage) à 5 (refonte). Sans valeur ici, celle de fixes.py s'applique.
+effort:
+  protect_function_url: 3
+
+# false : l'attaquant exploite une SSRF. true : il exécute du code sur le serveur web.
+assume_rce: false

@@ -1,0 +1,31 @@
+title: Identifiants d'une fonction Lambda utilisés hors de Lambda
+id: d31e2313-6711-5fc9-83a2-946f902e86d1
+status: experimental
+description: Le SDK exécuté dans Lambda s'annonce avec exec-env/AWS_Lambda. Un rôle de fonction utilisé
+  avec un autre agent est suspect.
+author: Abir Majdi
+date: '2026-12-24'
+tags:
+  - attack.credential-access
+  - attack.t1552.001
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    userIdentity.type: AssumedRole
+    userIdentity.sessionContext.sessionIssuer.userName:
+      - image-resize
+      - batch-export
+  runtime:
+    userAgent|contains: exec-env/AWS_Lambda
+  service:
+    sourceIPAddress|endswith: .amazonaws.com
+  condition: selection and not runtime and not service
+falsepositives:
+  - 'L''agent utilisateur est déclaré par le client : un attaquant averti peut l''imiter.'
+level: high
+pathbreaker:
+  techniques:
+    - function_role
+    - passrole_lambda

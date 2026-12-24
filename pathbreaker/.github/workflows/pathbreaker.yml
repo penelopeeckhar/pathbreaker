@@ -1,0 +1,122 @@
+name: PathBreaker
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  # Identifiants factices : la CI ne parle qu'au jumeau local.
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_DEFAULT_REGION: eu-west-3
+
+jobs:
+  tests:
+    name: Tests, attaques et détections
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: ruff check . && ruff format --check .
+      - run: bandit -q -r pathbreaker -ll
+      - run: pytest
+      - run: python -m pathbreaker demo --out out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rapport-pathbreaker
+          path: out/
+
+  opa:
+    name: Garde-fous OPA
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: open-policy-agent/setup-opa@b2b258e089860efaadaaf71bf6e3aecb4a3eeff1 # v2.4.0
+      - run: opa test policies/opa -v
+
+  terraform:
+    name: Terraform sur le jumeau AWS
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+      - uses: open-policy-agent/setup-opa@b2b258e089860efaadaaf71bf6e3aecb4a3eeff1 # v2.4.0
+      - run: pip install -e ".[lab]"
+      # Le code Terraform et le peuplement par API doivent donner les mêmes chemins.
+      - name: Environnement vulnérable, 6 chemins attendus
+        run: bash scripts/snapshot.sh infra/vulnerable vulnerable.json 6
+      - name: Environnement durci, aucun chemin attendu
+        run: bash scripts/snapshot.sh infra/hardened hardened.json 0
+      - name: OPA accepte le plan durci
+        run: opa eval --fail-defined -f pretty -d policies/opa/guardrails.rego -i infra/hardened/plan.json 'data.terraform.guardrails.deny[x]'
+      - name: OPA refuse le plan vulnérable
+        run: opa eval --fail -f pretty -d policies/opa/guardrails.rego -i infra/vulnerable/plan.json 'data.terraform.guardrails.deny[x]'
+      - run: terraform fmt -check -recursive infra
+
+  gate:
+    name: Nouveau chemin d'attaque ?
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # envoi du SARIF
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # L'outil et son contexte métier viennent de la branche cible : une pull
+      # request ne peut pas se blanchir en modifiant le contrôle. Pour la même
+      # raison, on appelle la commande installée et non « python -m », qui
+      # chargerait d'abord le code du dossier courant.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .base
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+      - run: pip install -e "./.base[lab]"
+      - run: bash .base/scripts/snapshot.sh .base/infra/hardened base.json
+      - run: bash .base/scripts/snapshot.sh infra/hardened head.json
+      - name: Comparer
+        run: |
+          code=0
+          pathbreaker gate base.json head.json --infra infra \
+            --markdown resume.md --sarif pathbreaker.sarif || code=$?
+          cat resume.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        # Une pull request venue d'un fork n'a pas le droit d'écrire ici.
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('pathbreaker.sarif') != ''
+        with:
+          sarif_file: pathbreaker.sarif
+          category: pathbreaker

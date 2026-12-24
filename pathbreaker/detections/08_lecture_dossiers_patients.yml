@@ -1,0 +1,28 @@
+title: Dossiers patients lus par une identité inattendue
+id: 50f44e14-487a-5146-90c5-fecfc564298c
+status: experimental
+description: Seule la fonction batch-export lit ce bucket. Nécessite les événements de données S3 dans
+  CloudTrail (option payante, désactivée par défaut).
+author: Abir Majdi
+date: '2026-12-24'
+tags:
+  - attack.collection
+  - attack.t1530
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: s3.amazonaws.com
+    eventName: GetObject
+    requestParameters.bucketName: demo-patients-records
+  attendu:
+    userIdentity.arn|contains: assumed-role/batch-export/batch-export
+    userAgent|contains: exec-env/AWS_Lambda
+  condition: selection and not attendu
+falsepositives:
+  - Restauration ou contrôle d'intégrité planifié.
+level: critical
+pathbreaker:
+  techniques:
+    - read_s3

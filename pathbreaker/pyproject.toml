@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pathbreaker"
+version = "1.0.0"
+description = "Trouver, prouver et couper les chemins d'attaque AWS avant le déploiement"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Abir Majdi" }]
+dependencies = ["boto3>=1.40", "pyyaml>=6.0"]
+
+[project.optional-dependencies]
+lab = ["moto[server,awslambda,cloudtrail,ec2,iam,kms,s3,secretsmanager,sts]>=5.2,<5.3"]
+dev = ["pathbreaker[lab]", "pytest>=8", "ruff>=0.15", "bandit>=1.8", "pysigma>=0.11"]
+
+[project.scripts]
+pathbreaker = "pathbreaker.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pathbreaker*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003", "E501"]  # typographie française, tableaux compacts
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S106", "S603"]
