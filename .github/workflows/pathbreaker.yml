@@ -110,7 +110,7 @@ jobs:
       - name: Comparer
         run: |
           code=0
-          pathbreaker gate base.json head.json --infra infra \
+          pathbreaker gate base.json head.json --infra infra --base-infra .base/infra \
             --markdown resume.md --sarif pathbreaker.sarif || code=$?
           cat resume.md >> "$GITHUB_STEP_SUMMARY"
           exit "$code"

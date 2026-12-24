@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import sys
 
@@ -47,6 +48,25 @@ def test_sarif_pointe_la_bonne_ligne(hardened, cfg):
     file = ROOT / place["artifactLocation"]["uri"]
     line = file.read_text("utf-8").splitlines()[place["region"]["startLine"] - 1]
     assert '"ci-deploy"' in line
+
+
+def test_sarif_vise_la_ligne_modifiee(hardened, cfg, tmp_path):
+    """Sinon GitHub n'affiche pas l'alerte dans la pull request."""
+    base, head = tmp_path / "base", tmp_path / "head"
+    for folder in (base, head):
+        shutil.copytree(ROOT / "infra", folder)
+    file = head / "hardened/main.tf"
+    text = file.read_text("utf-8")
+    file.write_text(text.replace("repo:demo-sante/infra:environment:production", "repo:*"), "utf-8")
+
+    verdict = gate.compare(hardened, reopen_oidc(hardened), cfg)
+    result = gate.sarif(verdict, head, base)["runs"][0]["results"][0]
+    place = result["locations"][0]["physicalLocation"]
+    assert place["artifactLocation"]["uri"] == file.as_posix()
+    line = file.read_text("utf-8").splitlines()[place["region"]["startLine"] - 1]
+    assert "github_subjects" in line
+    related = result["relatedLocations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+    assert related.endswith("iam.tf")
 
 
 def test_commande_gate_code_de_sortie(hardened, tmp_path):

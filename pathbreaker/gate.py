@@ -7,6 +7,7 @@ arrêtée que par ce que sa modification ouvre réellement.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from dataclasses import dataclass
@@ -66,8 +67,31 @@ def _locate(name: str, folder: File) -> tuple[str, int]:
     return first.as_posix(), 1
 
 
-def sarif(v: Verdict, infra: File) -> dict[str, Any]:
-    """Format lu par l'onglet Security de GitHub."""
+def _first_change(base: File, head: File) -> tuple[str, int] | None:
+    """Première ligne Terraform modifiée ou ajoutée par la pull request."""
+    for file in sorted(head.rglob("*.tf")):
+        old = base / file.relative_to(head)
+        before = old.read_text(encoding="utf-8").splitlines() if old.exists() else []
+        after = file.read_text(encoding="utf-8").splitlines()
+        blocks = difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+        for kind, _, _, start, _ in blocks:
+            if kind in ("replace", "insert"):
+                return file.as_posix(), start + 1
+    return None
+
+
+def _place(uri: str, line: int) -> dict[str, Any]:
+    return {"artifactLocation": {"uri": uri}, "region": {"startLine": line}}
+
+
+def sarif(v: Verdict, infra: File, base_infra: File | None = None) -> dict[str, Any]:
+    """Format lu par l'onglet Security de GitHub.
+
+    GitHub n'affiche une alerte dans la pull request que si elle porte sur une
+    ligne modifiée. On vise donc la modification, et on cite la ressource atteinte
+    en complément.
+    """
+    changed = _first_change(base_infra, infra) if base_infra else None
     rules: dict[str, dict[str, Any]] = {}
     results = []
     for p in v.new:
@@ -83,7 +107,7 @@ def sarif(v: Verdict, infra: File) -> dict[str, Any]:
             },
         )
         node = fix.target if fix else edge.dst
-        uri, line = _locate(node_name(node), infra)
+        resource = _locate(node_name(node), infra)
         advice = f" Correction : {fix.title}." if fix else ""
         results.append(
             {
@@ -91,12 +115,12 @@ def sarif(v: Verdict, infra: File) -> dict[str, Any]:
                 "level": "error",
                 "message": {"text": f"Nouveau chemin d'attaque : {p}.{advice}"},
                 "partialFingerprints": {"pathKey": p.key},
-                "locations": [
+                "locations": [{"physicalLocation": _place(*(changed or resource))}],
+                "relatedLocations": [
                     {
-                        "physicalLocation": {
-                            "artifactLocation": {"uri": uri},
-                            "region": {"startLine": line},
-                        }
+                        "id": 1,
+                        "physicalLocation": _place(*resource),
+                        "message": {"text": "Ressource atteinte"},
                     }
                 ],
             }
