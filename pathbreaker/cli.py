@@ -68,7 +68,7 @@ def run_gate(args: argparse.Namespace) -> int:
     if args.markdown:
         gate.write(args.markdown, text)
     if args.sarif:
-        gate.write(args.sarif, gate.sarif(verdict, Path(args.infra)))
+        gate.write(args.sarif, gate.sarif(verdict, Path(args.infra), args.base_infra))
     return 0 if verdict.passed else 1
 
 
@@ -222,6 +222,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("base")
     c.add_argument("head")
     c.add_argument("--infra", default="infra")
+    c.add_argument("--base-infra", type=Path, help="même dossier dans la branche cible")
     c.add_argument("--markdown")
     c.add_argument("--sarif")
 

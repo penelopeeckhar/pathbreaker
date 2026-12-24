@@ -84,8 +84,8 @@ collecter chaque compte séparément (`scan --save dev.json`), puis les réunir 
 
 **1. Un gate différentiel.** Un contrôle qui échoue sur la dette existante finit désactivé.
 Le gate déploie la branche cible et la pull request sur deux jumeaux neufs, puis compare leurs
-chemins. Seuls les nouveaux bloquent. Le résultat remonte dans l'onglet *Security* (SARIF), sur la
-ligne Terraform en cause. L'outil utilisé est celui de la branche cible : une pull request ne peut
+chemins. Seuls les nouveaux bloquent. Le résultat remonte en SARIF : l'alerte s'affiche dans la pull
+request, sur la première ligne Terraform modifiée, et cite la ressource atteinte. L'outil utilisé est celui de la branche cible : une pull request ne peut
 pas modifier le contrôle qui la juge.
 
 **2. Un plan optimal, pas une liste triée.** Chaque chemin peut être coupé à plusieurs endroits,
